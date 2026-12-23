@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.5] - 2026-12-24
+
+### Changed
+- Split the daemon poll loop into small steps that tests can drive directly.
+- Fail the lint check when a function becomes too complex.
+- Document how to send an ICMP knock step and how open SSH sessions behave.
+- Correct the package file names in the installation commands and remove the outdated version from the man page.
+- Delete leftover build artifacts and the caches of dead branches once a day.
+
+### Fixed
+- Keep the daemon running when a TCP client resets its knock connection. Any host could stop the daemon this way. A reset now counts as an invalid knock.
+- Keep the daemon running and reachable when clients hold many idle TCP connections. At most 256 connections wait for a knock, and the oldest one yields to a new client.
+- Receive ICMP knock steps on Linux. A sequence with an `icmp` step could never complete before. Pings with another payload size now count as invalid knocks, so a host that pings the server continuously can be banned.
+- Keep open SSH sessions alive after `ip_timeout` expires. Existing hosts must run `sshknockd --config /etc/sshknockd.toml setup-firewall` again after the update, because `sshknockd update` does not change firewall rules.
+
 ## [0.2.4] - 2026-07-25
 
 ### Changed

@@ -157,18 +157,19 @@ fn setup_checks_before_inserting_because_recovery_must_not_duplicate_missing_rul
         .setup(&runner, 22)
         .expect("setup should insert missing rules");
 
-    let commands = runner.commands.borrow();
-    assert_eq!(commands.len(), 10);
-    assert_eq!(commands[0], firewall.create_ipset_command());
-    assert_eq!(commands[1], firewall.create_ban_ipset_command());
-    assert_eq!(commands[2], firewall.iptables_allow_check_command(22));
-    assert_eq!(commands[3], firewall.iptables_allow_command(22));
-    assert_eq!(commands[4], firewall.iptables_established_check_command(22));
-    assert_eq!(commands[5], firewall.iptables_established_command(22));
-    assert_eq!(commands[6], firewall.iptables_drop_check_command(22));
-    assert_eq!(commands[7], firewall.iptables_drop_command(22));
-    assert_eq!(commands[8], firewall.iptables_ban_drop_check_command());
-    assert_eq!(commands[9], firewall.iptables_ban_drop_command());
+    let expected = [
+        firewall.create_ipset_command(),
+        firewall.create_ban_ipset_command(),
+        firewall.iptables_allow_check_command(22),
+        firewall.iptables_allow_command(22),
+        firewall.iptables_established_check_command(22),
+        firewall.iptables_established_command(22),
+        firewall.iptables_drop_check_command(22),
+        firewall.iptables_drop_command(22),
+        firewall.iptables_ban_drop_check_command(),
+        firewall.iptables_ban_drop_command(),
+    ];
+    assert_eq!(*runner.commands.borrow(), expected);
 }
 
 /// The accept rule must exclude banned sources itself, because a re-run on an

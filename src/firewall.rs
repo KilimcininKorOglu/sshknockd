@@ -228,6 +228,51 @@ impl Firewall {
         }
     }
 
+    /// Accepts packets of open SSH sessions after their allow entry expired.
+    ///
+    /// The rule excludes banned sources itself, so it keeps the ban effective
+    /// even when setup inserts it above an already existing ban rule.
+    fn iptables_established_rule_args(&self, ssh_port: u16) -> Vec<String> {
+        vec![
+            "-p".to_string(),
+            "tcp".to_string(),
+            "--dport".to_string(),
+            ssh_port.to_string(),
+            "-m".to_string(),
+            "conntrack".to_string(),
+            "--ctstate".to_string(),
+            "ESTABLISHED".to_string(),
+            "-m".to_string(),
+            "set".to_string(),
+            "!".to_string(),
+            "--match-set".to_string(),
+            self.ban_ipset_name.clone(),
+            "src".to_string(),
+            "-j".to_string(),
+            "ACCEPT".to_string(),
+        ]
+    }
+
+    /// Returns the firewall command that keeps open SSH sessions for initial setup.
+    pub fn iptables_established_command(&self, ssh_port: u16) -> CommandSpec {
+        let mut args = vec!["-I".to_string(), "INPUT".to_string(), "1".to_string()];
+        args.extend(self.iptables_established_rule_args(ssh_port));
+        CommandSpec {
+            program: self.firewall_program(),
+            args,
+        }
+    }
+
+    /// Returns the open-session check command for idempotent setup.
+    pub fn iptables_established_check_command(&self, ssh_port: u16) -> CommandSpec {
+        let mut args = vec!["-C".to_string(), "INPUT".to_string()];
+        args.extend(self.iptables_established_rule_args(ssh_port));
+        CommandSpec {
+            program: self.firewall_program(),
+            args,
+        }
+    }
+
     fn iptables_drop_rule_args(&self, ssh_port: u16) -> Vec<String> {
         vec![
             "-p".to_string(),
@@ -287,6 +332,11 @@ impl Firewall {
             runner,
             self.iptables_allow_check_command(ssh_port),
             self.iptables_allow_command(ssh_port),
+        )?;
+        self.ensure_iptables_rule(
+            runner,
+            self.iptables_established_check_command(ssh_port),
+            self.iptables_established_command(ssh_port),
         )?;
         self.ensure_iptables_rule(
             runner,

@@ -12,9 +12,15 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Length of the ICMP header that a Linux datagram ICMP socket includes ahead
-/// of the payload. The kernel strips the IP header for `SOCK_DGRAM` sockets.
+/// Length of the header of an ICMP or ICMPv6 echo message.
 const ICMP_HEADER_LEN: usize = 8;
+
+/// Longest IPv4 header, which a raw IPv4 socket delivers ahead of the message.
+const MAX_IPV4_HEADER_LEN: usize = 60;
+
+/// Upper bound for ICMP packets read in one poll, so traffic that is not an echo
+/// request is skipped quickly but cannot hold up the other listeners.
+const MAX_ICMP_READS_PER_POLL: usize = 64;
 
 /// Upper bound for accepted TCP connections that have not sent a knock yet.
 ///
@@ -44,12 +50,14 @@ struct PollState {
 }
 
 impl PollState {
-    /// Sizes the shared receive buffer for the ICMP header, the maximum payload,
-    /// and one extra byte, so an oversized payload is still classified as such.
+    /// Sizes the shared receive buffer for the longest headers, the maximum
+    /// payload, and one extra byte, so an oversized payload is still classified
+    /// as such.
     fn new(max_payload_size: usize) -> Self {
+        let overhead = MAX_IPV4_HEADER_LEN + ICMP_HEADER_LEN + 1;
         Self {
             pending_tcp: Vec::new(),
-            buffer: vec![0_u8; max_payload_size.saturating_add(ICMP_HEADER_LEN + 1)],
+            buffer: vec![0_u8; max_payload_size.saturating_add(overhead)],
         }
     }
 }
@@ -291,26 +299,30 @@ impl Server {
         buffer: &mut [u8],
         runner: &R,
     ) -> Result<()> {
-        match socket.recv_from(buffer) {
-            Ok((size, addr)) => {
-                // A Linux SOCK_DGRAM/IPPROTO_ICMP socket delivers the
-                // datagram starting at the 8-byte ICMP header, without
-                // the IP header, so only the ICMP header is subtracted.
-                let payload_size = size.saturating_sub(ICMP_HEADER_LEN);
-                self.process_packet(addr, Protocol::Icmp, None, payload_size, runner)
+        for _ in 0..MAX_ICMP_READS_PER_POLL {
+            let (size, addr) = match socket.recv_from(buffer) {
+                Ok(received) => received,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            let payload_size = icmp_echo_payload_size(&buffer[..size], &self.config.address_family);
+            if let Some(payload_size) = payload_size {
+                return self.process_packet(addr, Protocol::Icmp, None, payload_size, runner);
             }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(()),
-            Err(error) => Err(error.into()),
         }
+        Ok(())
     }
 
+    /// Opens a raw ICMP socket, because a datagram ICMP socket receives only the
+    /// replies to its own requests. The `UdpSocket` wrapper only provides
+    /// `recv_from`; no UDP traffic is involved.
     fn bind_icmp_socket(address_family: &AddressFamily) -> Result<UdpSocket> {
         let (domain, protocol) = match address_family {
             AddressFamily::Ipv4 => (Domain::IPV4, SocketProtocol::ICMPV4),
             AddressFamily::Ipv6 => (Domain::IPV6, SocketProtocol::ICMPV6),
         };
-        let socket = Socket::new(domain, Type::DGRAM, Some(protocol))
-            .context("failed to create ICMP datagram socket")?;
+        let socket = Socket::new(domain, Type::RAW, Some(protocol))
+            .context("failed to create ICMP raw socket")?;
         socket
             .set_nonblocking(true)
             .context("failed to configure ICMP raw socket")?;
@@ -455,6 +467,23 @@ impl Server {
             ),
         )
     }
+}
+
+/// Returns the payload size of an ICMP echo request, or `None` for any other packet.
+///
+/// A raw IPv4 socket delivers the IP header, whose length varies, ahead of the
+/// ICMP message. A raw IPv6 socket delivers only the ICMPv6 message. Both also
+/// receive replies, errors, and neighbor discovery, which are not knocks.
+fn icmp_echo_payload_size(packet: &[u8], address_family: &AddressFamily) -> Option<usize> {
+    let (ip_header_len, echo_request) = match address_family {
+        AddressFamily::Ipv4 => (usize::from(packet.first()? & 0x0f) * 4, 8),
+        AddressFamily::Ipv6 => (0, 128),
+    };
+    let message = packet.get(ip_header_len..)?;
+    if *message.first()? != echo_request {
+        return None;
+    }
+    message.len().checked_sub(ICMP_HEADER_LEN)
 }
 
 fn accept_nonblocking(listener: &TcpListener) -> std::io::Result<(TcpStream, SocketAddr)> {
@@ -858,6 +887,66 @@ mod tests {
         assert!(state.pending_tcp.len() <= 2);
         drop(idle_clients);
         Ok(())
+    }
+
+    /// Builds an ICMP message with an 8-byte header (RFC 792, RFC 4443).
+    fn icmp_message(message_type: u8, payload_size: usize) -> Vec<u8> {
+        let mut message = vec![0_u8; ICMP_HEADER_LEN + payload_size];
+        message[0] = message_type;
+        message
+    }
+
+    /// Prepends an IPv4 header of the given length in 32-bit words (RFC 791).
+    fn ipv4_packet(header_words: u8, message: &[u8]) -> Vec<u8> {
+        let mut packet = vec![0_u8; usize::from(header_words) * 4];
+        packet[0] = 0x40 | header_words;
+        packet.extend_from_slice(message);
+        packet
+    }
+
+    #[test]
+    fn measures_echo_request_payload_because_operators_configure_the_ping_size() {
+        let ipv4 = AddressFamily::Ipv4;
+        let ipv6 = AddressFamily::Ipv6;
+
+        let plain = ipv4_packet(5, &icmp_message(8, 100));
+        let with_options = ipv4_packet(15, &icmp_message(8, 100));
+        assert_eq!(icmp_echo_payload_size(&plain, &ipv4), Some(100));
+        assert_eq!(icmp_echo_payload_size(&with_options, &ipv4), Some(100));
+        assert_eq!(
+            icmp_echo_payload_size(&icmp_message(128, 100), &ipv6),
+            Some(100)
+        );
+    }
+
+    #[test]
+    fn ignores_other_icmp_types_because_network_control_traffic_must_not_ban_its_sender() {
+        for message_type in [0, 3, 11] {
+            let packet = ipv4_packet(5, &icmp_message(message_type, 100));
+            assert_eq!(icmp_echo_payload_size(&packet, &AddressFamily::Ipv4), None);
+        }
+        for message_type in [1, 129, 135, 136] {
+            let packet = icmp_message(message_type, 100);
+            assert_eq!(icmp_echo_payload_size(&packet, &AddressFamily::Ipv6), None);
+        }
+    }
+
+    #[test]
+    fn ignores_truncated_icmp_because_raw_packets_come_from_untrusted_hosts() {
+        let packet = ipv4_packet(5, &icmp_message(8, 0));
+        for length in 0..packet.len() {
+            assert_eq!(
+                icmp_echo_payload_size(&packet[..length], &AddressFamily::Ipv4),
+                None
+            );
+        }
+        let message = icmp_message(128, 0);
+        for length in 0..message.len() {
+            assert_eq!(
+                icmp_echo_payload_size(&message[..length], &AddressFamily::Ipv6),
+                None
+            );
+        }
     }
 
     #[derive(Debug, Default)]

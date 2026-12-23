@@ -81,34 +81,34 @@ Paketlenen yapılandırma, yer tutucu knock portları `0` olarak gelir ve siz bu
 
 ### Sunucu ayarları
 
-| Ayar                        |                    Varsayılan örnek | Anlamı                                                                                 |
-|-----------------------------|-----------------------------------:|----------------------------------------------------------------------------------------|
-| `listen`                    |                          `0.0.0.0` | Knock dinleyicilerinin kullandığı yerel adres. IPv6 dinleyicileri için `::` kullanın.  |
-| `ssh_port`                  |                            `10022` | Geçerli bir knock dizisinden sonra geçici olarak açılan SSH TCP portu.                 |
-| `ipset_name`                |                        `ssh_allow` | Geçici olarak izin verilen kaynak IP adreslerini tutan ipset adı.                      |
-| `firewall_backend`          |                         `iptables` | Güvenlik duvarı komut ailesi. IPv4 için `iptables`, IPv6 için `ip6tables`.             |
-| `address_family`            |                             `ipv4` | ipset adres ailesi. Desteklenen değerler `ipv4` ve `ipv6`.                             |
-| `sequence_window`           |                                `5` | İlk geçerli knock adımından son geçerli adıma kadar izin verilen azami saniye (1 - 60).|
-| `ip_timeout`                |                               `10` | Başarılı knock yapan kaynak IP'nin ipset içinde izinli kalacağı saniye.                |
-| `partial_state_timeout`     |                               `10` | Tamamlanmamış kaynak başına knock durumu silinmeden önce beklenecek saniye.            |
-| `max_partial_states`        |                             `4096` | Eşzamanlı tamamlanmamış kaynak başına knock durumu üst sınırı.                         |
-| `max_payload_size`          |                              `512` | Paket aşırı büyük sayılmadan önce kabul edilen azami knock yük boyutu.                 |
+| Ayar                        |                   Varsayılan örnek | Anlamı                                                                                                             |
+|-----------------------------|-----------------------------------:|--------------------------------------------------------------------------------------------------------------------|
+| `listen`                    |                          `0.0.0.0` | Knock dinleyicilerinin kullandığı yerel adres. IPv6 dinleyicileri için `::` kullanın.                              |
+| `ssh_port`                  |                            `10022` | Geçerli bir knock dizisinden sonra geçici olarak açılan SSH TCP portu.                                             |
+| `ipset_name`                |                        `ssh_allow` | Geçici olarak izin verilen kaynak IP adreslerini tutan ipset adı.                                                  |
+| `firewall_backend`          |                         `iptables` | Güvenlik duvarı komut ailesi. IPv4 için `iptables`, IPv6 için `ip6tables`.                                         |
+| `address_family`            |                             `ipv4` | ipset adres ailesi. Desteklenen değerler `ipv4` ve `ipv6`.                                                         |
+| `sequence_window`           |                                `5` | İlk geçerli knock adımından son geçerli adıma kadar izin verilen azami saniye (1 - 60).                            |
+| `ip_timeout`                |                               `10` | Başarılı knock yapan kaynak IP'nin ipset içinde izinli kalacağı saniye.                                            |
+| `partial_state_timeout`     |                               `10` | Tamamlanmamış kaynak başına knock durumu silinmeden önce beklenecek saniye.                                        |
+| `max_partial_states`        |                             `4096` | Eşzamanlı tamamlanmamış kaynak başına knock durumu üst sınırı.                                                     |
+| `max_payload_size`          |                              `512` | Paket aşırı büyük sayılmadan önce kabul edilen azami knock yük boyutu.                                             |
 | `log_level`                 |                             `info` | Günlük ayrıntı düzeyi. `info` güvenlik durum değişikliklerini; `debug` ve `trace` sınırlı paket telemetrisi ekler. |
-| `log_file`                  | `/var/log/sshknockd/sshknockd.log` | SIEM odaklı denetim günlüğü dosya yolu.                                                |
-| `invalid_burst_limit`       |                               `20` | Yasaklama mantığı tetiklenmeden önce kaynak başına izin verilen geçersiz paket sayısı. |
-| `invalid_refill_per_minute` |                               `10` | Kaynak başına her dakika geri yüklenen geçersiz paket hakkı.                           |
-| `ban_timeout`               |                            `86400` | Hız sınırına takılan kaynak IP'nin yasak ipset'inde kalacağı saniye.                   |
-| `ban_ipset_name`            |                    `sshknockd_ban` | Kaynak IP yasakları için kullanılan ipset adı.                                         |
+| `log_file`                  | `/var/log/sshknockd/sshknockd.log` | SIEM odaklı denetim günlüğü dosya yolu.                                                                            |
+| `invalid_burst_limit`       |                               `20` | Yasaklama mantığı tetiklenmeden önce kaynak başına izin verilen geçersiz paket sayısı.                             |
+| `invalid_refill_per_minute` |                               `10` | Kaynak başına her dakika geri yüklenen geçersiz paket hakkı.                                                       |
+| `ban_timeout`               |                            `86400` | Hız sınırına takılan kaynak IP'nin yasak ipset'inde kalacağı saniye.                                               |
+| `ban_ipset_name`            |                    `sshknockd_ban` | Kaynak IP yasakları için kullanılan ipset adı.                                                                     |
 
 ### Knock dizisi
 
 Dizi en az üç adım içermelidir. Her adım bir protokol ve tam bir yük boyutu gerektirir. TCP ve UDP adımları ayrıca bir hedef port gerektirir.
 
-| Ayar                        |                Varsayılan örnek | Anlamı                                                               |
-|-----------------------------|--------------------------------:|----------------------------------------------------------------------|
-| `knock.sequence[].protocol` |                           `udp` | Adımın knock taşıması. Desteklenen değerler `udp`, `tcp` ve `icmp`.  |
-| `knock.sequence[].port`     |          değiştirilene kadar `0` | `udp` ve `tcp` adımları için hedef port. `icmp` için belirtmeyin. `0` reddedilir. |
-| `knock.sequence[].size`     |                    siteye özgü | Adım için gereken tam yük boyutu; 1 ile `max_payload_size` arasında. |
+| Ayar                        |        Varsayılan örnek | Anlamı                                                                            |
+|-----------------------------|------------------------:|-----------------------------------------------------------------------------------|
+| `knock.sequence[].protocol` |                   `udp` | Adımın knock taşıması. Desteklenen değerler `udp`, `tcp` ve `icmp`.               |
+| `knock.sequence[].port`     | değiştirilene kadar `0` | `udp` ve `tcp` adımları için hedef port. `icmp` için belirtmeyin. `0` reddedilir. |
+| `knock.sequence[].size`     |             siteye özgü | Adım için gereken tam yük boyutu; 1 ile `max_payload_size` arasında.              |
 
 Daemon, yapılandırmayı başlangıçta doğrular ve bilinmeyen alanları reddeder; böylece bir yazım hatası güvenlik duruşunu sessizce değiştiremez. TCP ve UDP portları benzersiz olmalı ve `ssh_port` ile çakışmamalıdır. IPv4, `iptables` artı `ipset hash:ip` kullanır; IPv6, `ip6tables` artı `ipset hash:ip family inet6` kullanır.
 
@@ -147,6 +147,8 @@ printf '%0<SIZE3>s' '' | tr ' ' C | nc -u -w1 server.example.com <PORT3>
 ssh -p 10022 user@server.example.com
 ```
 
+`icmp` adımı için yapılandırılmış yük boyutuyla tek bir ping gönderin: `ping -c 1 -s <SIZE> server.example.com`. Dizide `icmp` adımı varsa farklı boyuttaki her ping geçersiz knock sayılır. Bu durumda sunucuya sürekli ping atan bir makine, örneğin bir izleme sistemi, yasaklanır.
+
 Aynı dizi bir SSH `ProxyCommand` olarak da çalışır; böylece `ssh` bağlanmadan önce knock'u otomatik gönderir:
 
 ```sshconfig
@@ -178,13 +180,13 @@ Paketler `amd64` ve `arm64` için derlenir ve `sshknockd(8)` man sayfasını iç
 
 ## Komutlar
 
-| Komut | Amaç |
-|---|---|
-| `sshknockd --config <yol>` | Verilen yapılandırmayla daemon'ı başlatır. |
+| Komut                                     | Amaç                                                                        |
+|-------------------------------------------|-----------------------------------------------------------------------------|
+| `sshknockd --config <yol>`                | Verilen yapılandırmayla daemon'ı başlatır.                                  |
 | `sshknockd --config <yol> setup-firewall` | Korunan SSH portu için ipset'leri ve güvenlik duvarı kurallarını oluşturur. |
-| `sshknockd --config <yol> config` | Yüklenen yapılandırmanın kısa bir özetini yazdırır. |
-| `sshknockd update` | Son sürüm paketini indirir, doğrular, kurar ve etkinleştirir. |
-| `sshknockd version` | Kurulu sürümü yazdırır. |
+| `sshknockd --config <yol> config`         | Yüklenen yapılandırmanın kısa bir özetini yazdırır.                         |
+| `sshknockd update`                        | Son sürüm paketini indirir, doğrular, kurar ve etkinleştirir.               |
+| `sshknockd version`                       | Kurulu sürümü yazdırır.                                                     |
 
 ## Güvenlik notları
 

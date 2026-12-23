@@ -81,34 +81,34 @@ The example configuration is [sshknockd.toml](sshknockd.toml). The installed pat
 
 ### Server settings
 
-| Setting                     |                    Default example | Meaning                                                                                     |
-|-----------------------------|-----------------------------------:|---------------------------------------------------------------------------------------------|
-| `listen`                    |                          `0.0.0.0` | Local address used by the knock listeners. Use `::` for IPv6 listeners.                     |
-| `ssh_port`                  |                            `10022` | SSH TCP port that is opened temporarily after a valid knock sequence.                       |
-| `ipset_name`                |                        `ssh_allow` | ipset set name that holds temporarily allowed source IP addresses.                          |
-| `firewall_backend`          |                         `iptables` | Firewall command family. Supported values are `iptables` for IPv4 and `ip6tables` for IPv6. |
-| `address_family`            |                             `ipv4` | ipset address family. Supported values are `ipv4` and `ipv6`.                               |
-| `sequence_window`           |                                `5` | Maximum seconds from the first valid knock step to the final valid step (1 to 60).          |
-| `ip_timeout`                |                               `10` | Seconds that a successfully knocking source IP remains allowed in ipset.                    |
-| `partial_state_timeout`     |                               `10` | Seconds before incomplete per-source knock state is removed.                                |
-| `max_partial_states`        |                             `4096` | Maximum number of concurrent incomplete per-source knock states.                            |
-| `max_payload_size`          |                              `512` | Maximum accepted knock payload size before the packet is treated as oversized.              |
+| Setting                     |                    Default example | Meaning                                                                                                |
+|-----------------------------|-----------------------------------:|--------------------------------------------------------------------------------------------------------|
+| `listen`                    |                          `0.0.0.0` | Local address used by the knock listeners. Use `::` for IPv6 listeners.                                |
+| `ssh_port`                  |                            `10022` | SSH TCP port that is opened temporarily after a valid knock sequence.                                  |
+| `ipset_name`                |                        `ssh_allow` | ipset set name that holds temporarily allowed source IP addresses.                                     |
+| `firewall_backend`          |                         `iptables` | Firewall command family. Supported values are `iptables` for IPv4 and `ip6tables` for IPv6.            |
+| `address_family`            |                             `ipv4` | ipset address family. Supported values are `ipv4` and `ipv6`.                                          |
+| `sequence_window`           |                                `5` | Maximum seconds from the first valid knock step to the final valid step (1 to 60).                     |
+| `ip_timeout`                |                               `10` | Seconds that a successfully knocking source IP remains allowed in ipset.                               |
+| `partial_state_timeout`     |                               `10` | Seconds before incomplete per-source knock state is removed.                                           |
+| `max_partial_states`        |                             `4096` | Maximum number of concurrent incomplete per-source knock states.                                       |
+| `max_payload_size`          |                              `512` | Maximum accepted knock payload size before the packet is treated as oversized.                         |
 | `log_level`                 |                             `info` | Audit verbosity. `info` logs security state changes; `debug` and `trace` add bounded packet telemetry. |
-| `log_file`                  | `/var/log/sshknockd/sshknockd.log` | SIEM-oriented audit log file path.                                                          |
-| `invalid_burst_limit`       |                               `20` | Invalid packet burst count allowed per source before ban logic is triggered.                |
-| `invalid_refill_per_minute` |                               `10` | Invalid packet allowance restored per source every minute.                                  |
-| `ban_timeout`               |                            `86400` | Seconds that a rate-limited source IP remains in the ban ipset.                             |
-| `ban_ipset_name`            |                    `sshknockd_ban` | ipset set name used for source IP bans.                                                     |
+| `log_file`                  | `/var/log/sshknockd/sshknockd.log` | SIEM-oriented audit log file path.                                                                     |
+| `invalid_burst_limit`       |                               `20` | Invalid packet burst count allowed per source before ban logic is triggered.                           |
+| `invalid_refill_per_minute` |                               `10` | Invalid packet allowance restored per source every minute.                                             |
+| `ban_timeout`               |                            `86400` | Seconds that a rate-limited source IP remains in the ban ipset.                                        |
+| `ban_ipset_name`            |                    `sshknockd_ban` | ipset set name used for source IP bans.                                                                |
 
 ### Knock sequence
 
 The sequence must contain at least three steps. Each step requires a protocol and an exact payload size. TCP and UDP steps also require a destination port.
 
-| Setting                     |             Default example | Meaning                                                              |
-|-----------------------------|----------------------------:|----------------------------------------------------------------------|
-| `knock.sequence[].protocol` |                       `udp` | Knock transport for a step. Supported values are `udp`, `tcp`, and `icmp`. |
-| `knock.sequence[].port`     |           `0` until replaced | Destination port for `udp` and `tcp` steps. Omit for `icmp`. `0` is rejected. |
-| `knock.sequence[].size`     |                site-specific | Exact payload size required for the step, from 1 to `max_payload_size`. |
+| Setting                     |    Default example | Meaning                                                                       |
+|-----------------------------|-------------------:|-------------------------------------------------------------------------------|
+| `knock.sequence[].protocol` |              `udp` | Knock transport for a step. Supported values are `udp`, `tcp`, and `icmp`.    |
+| `knock.sequence[].port`     | `0` until replaced | Destination port for `udp` and `tcp` steps. Omit for `icmp`. `0` is rejected. |
+| `knock.sequence[].size`     |      site-specific | Exact payload size required for the step, from 1 to `max_payload_size`.       |
 
 The daemon validates the configuration at startup and rejects unknown fields, so a typo cannot silently change the security posture. TCP and UDP ports must be unique and must not overlap `ssh_port`. IPv4 uses `iptables` plus `ipset hash:ip`; IPv6 uses `ip6tables` plus `ipset hash:ip family inet6`.
 
@@ -147,6 +147,8 @@ printf '%0<SIZE3>s' '' | tr ' ' C | nc -u -w1 server.example.com <PORT3>
 ssh -p 10022 user@server.example.com
 ```
 
+For an `icmp` step, send exactly one ping with the configured payload size: `ping -c 1 -s <SIZE> server.example.com`. When the sequence contains an `icmp` step, every ping of another size counts as an invalid knock. A host that pings the server continuously, such as a monitoring system, is then banned.
+
 The same sequence works as an SSH `ProxyCommand`, so `ssh` sends the knock automatically before connecting:
 
 ```sshconfig
@@ -178,13 +180,13 @@ The packages are built for `amd64` and `arm64` and include the `sshknockd(8)` ma
 
 ## Commands
 
-| Command | Purpose |
-|---|---|
-| `sshknockd --config <path>` | Start the daemon with the given configuration. |
-| `sshknockd --config <path> setup-firewall` | Create the ipsets and firewall rules for the protected SSH port. |
-| `sshknockd --config <path> config` | Print a short summary of the loaded configuration. |
-| `sshknockd update` | Download, verify, install, and activate the latest release package. |
-| `sshknockd version` | Print the installed version. |
+| Command                                    | Purpose                                                             |
+|--------------------------------------------|---------------------------------------------------------------------|
+| `sshknockd --config <path>`                | Start the daemon with the given configuration.                      |
+| `sshknockd --config <path> setup-firewall` | Create the ipsets and firewall rules for the protected SSH port.    |
+| `sshknockd --config <path> config`         | Print a short summary of the loaded configuration.                  |
+| `sshknockd update`                         | Download, verify, install, and activate the latest release package. |
+| `sshknockd version`                        | Print the installed version.                                        |
 
 ## Security notes
 

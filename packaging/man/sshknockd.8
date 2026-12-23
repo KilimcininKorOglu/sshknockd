@@ -26,7 +26,7 @@ The product flow is clientless. Clients reproduce the configured knock sequence 
 .SH COMMANDS
 .TP
 .B setup-firewall
-Creates the configured allow and ban ipsets and installs iptables or ip6tables rules for the protected SSH port.
+Creates the configured allow and ban ipsets and installs iptables or ip6tables rules for the protected SSH port. Established SSH connections stay open after the allow entry expires. Run the command again after an update from a version that did not install the rule for established connections; existing rules are not duplicated.
 .TP
 .B update
 Fetches the latest GitHub release from the built-in repository, compares it with the installed version, selects a DEB or RPM package for the current Linux distribution and CPU architecture, installs it, and restarts the sshknockd systemd service.

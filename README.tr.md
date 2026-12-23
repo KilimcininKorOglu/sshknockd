@@ -24,7 +24,7 @@
 
 1. Daemon, yapılandırılmış dizideki her protokol ve port için dinleyicileri bağlar.
 2. Bir kaynak IP, her knock adımını sırayla; doğru protokol, hedef port ve tam yük boyutuyla, `sequence_window` saniye içinde göndermelidir.
-3. Tam eşleşmede kaynak IP, `ip_timeout` saniyelik bir zaman aşımıyla izin ipset'ine eklenir. Güvenlik duvarı bu süre boyunca o kaynağı korunan SSH portunda kabul eder.
+3. Tam eşleşmede kaynak IP, `ip_timeout` saniyelik bir zaman aşımıyla izin ipset'ine eklenir. Güvenlik duvarı bu süre boyunca o kaynaktan korunan SSH portuna gelen yeni bağlantıları kabul eder. Açık olan SSH oturumu, süre dolduktan sonra da devam eder.
 4. Yanlış protokol, yanlış port, yanlış boyut veya zaman aşımı, o kaynak için kısmi dizi durumunu sıfırlar.
 5. Geçersiz deneme hız sınırını aşan kaynaklar, `ban_timeout` saniye boyunca yasak ipset'i üzerinden yasaklanır.
 
@@ -120,7 +120,7 @@ Daemon, yapılandırmayı başlangıçta doğrular ve bilinmeyen alanları redde
 sudo sshknockd --config /etc/sshknockd.toml setup-firewall
 ```
 
-Komut, izin ipset'ini oluşturur, yasak ipset'ini oluşturur, korunan SSH portunda eşleşen izin listesindeki kaynakları kabul eder, korunan SSH portuna gelen diğer trafiği düşürür ve hız sınırına takılan yasaklı kaynaklardan gelen trafiği düşürür. Güvenlik duvarı kuralları paket kurulumu sırasında değiştirilmez.
+Komut, izin ipset'ini oluşturur, yasak ipset'ini oluşturur, korunan SSH portunda izin listesindeki kaynakları ve kurulmuş bağlantıları kabul eder, korunan SSH portuna gelen diğer trafiği düşürür ve hız sınırına takılan yasaklı kaynaklardan gelen trafiği düşürür. Yasaklama, o kaynağın açık SSH oturumlarını da durdurur. Güvenlik duvarı kuralları paket kurulumu ve `sshknockd update` sırasında değiştirilmez. Kuralları eski bir sürüm oluşturduysa kurulmuş bağlantılar için gereken kuralı eklemek üzere komutu yeniden çalıştırın. Var olan kurallar ikinci kez eklenmez.
 
 ## Denetim günlüğü
 

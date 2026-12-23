@@ -24,7 +24,7 @@
 
 1. The daemon binds listeners for every protocol and port in the configured sequence.
 2. A source IP must send each knock step in order, with the correct protocol, destination port, and exact payload size, within `sequence_window` seconds.
-3. On a complete match, the source IP is added to the allow `ipset` with a timeout of `ip_timeout` seconds. The firewall accepts that source on the protected SSH port for the duration.
+3. On a complete match, the source IP is added to the allow `ipset` with a timeout of `ip_timeout` seconds. The firewall accepts new connections from that source on the protected SSH port for the duration. An SSH session that is already open continues after the timeout.
 4. Wrong protocol, wrong port, wrong size, or a timeout resets the partial sequence state for that source.
 5. Sources that exceed the invalid-attempt rate limit are banned through the ban `ipset` for `ban_timeout` seconds.
 
@@ -120,7 +120,7 @@ Run the setup command once after editing `/etc/sshknockd.toml`:
 sudo sshknockd --config /etc/sshknockd.toml setup-firewall
 ```
 
-The command creates the allow ipset, creates the ban ipset, accepts matching allowlisted sources on the protected SSH port, drops other traffic to the protected SSH port, and drops traffic from rate-limited banned sources. Firewall rules are not changed during package installation.
+The command creates the allow ipset, creates the ban ipset, accepts matching allowlisted sources and established connections on the protected SSH port, drops other traffic to the protected SSH port, and drops traffic from rate-limited banned sources. A ban also stops the open SSH sessions of that source. Firewall rules are not changed during package installation or `sshknockd update`. If an earlier version created the rules, run the command again to add the rule for established connections. Existing rules are not duplicated.
 
 ## Audit logging
 

@@ -16,6 +16,12 @@ use std::time::{Duration, Instant};
 /// of the payload. The kernel strips the IP header for `SOCK_DGRAM` sockets.
 const ICMP_HEADER_LEN: usize = 8;
 
+/// Upper bound for accepted TCP connections that have not sent a knock yet.
+///
+/// Each one holds a file descriptor. The bound stays well below the usual limit
+/// of 1024, so the daemon can still start `ipset` while the set is full.
+const MAX_PENDING_TCP: usize = 256;
+
 #[derive(Debug)]
 struct PendingTcp {
     port: u16,
@@ -209,21 +215,45 @@ impl Server {
         now: Instant,
     ) -> Result<()> {
         let deadline = now + Duration::from_secs(self.config.partial_state_timeout);
+        let limit = self.config.max_partial_states.min(MAX_PENDING_TCP);
         for (port, listener) in listeners {
-            while pending_tcp.len() < self.config.max_partial_states {
+            for _ in 0..limit {
                 match accept_nonblocking(listener) {
-                    Ok((stream, addr)) => pending_tcp.push(PendingTcp {
-                        port: *port,
-                        stream,
-                        addr,
-                        deadline,
-                    }),
+                    Ok((stream, addr)) => {
+                        // Connections are kept in arrival order. The oldest one
+                        // had the most time to send its knock, so it yields.
+                        if pending_tcp.len() >= limit {
+                            pending_tcp.remove(0);
+                        }
+                        pending_tcp.push(PendingTcp {
+                            port: *port,
+                            stream,
+                            addr,
+                            deadline,
+                        });
+                    }
                     Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-                    Err(error) => return Err(error.into()),
+                    Err(error) => {
+                        self.log_accept_failure(&error, now)?;
+                        break;
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Reports an accept failure without ending the daemon, because clients can
+    /// cause one. The entry is rate-limited, because it can repeat on every poll.
+    fn log_accept_failure(&mut self, error: &std::io::Error, now: Instant) -> Result<()> {
+        if !self
+            .packet_telemetry_limiter
+            .allow("tcp_accept_failed", now)
+        {
+            return Ok(());
+        }
+        self.logger
+            .log("tcp_accept_failed", &format!("error={error}"))
     }
 
     fn read_pending_tcp<R: CommandRunner>(
@@ -243,11 +273,11 @@ impl Server {
             match received {
                 Some(size) => {
                     let (port, addr) = (pending.port, pending.addr);
-                    state.pending_tcp.swap_remove(index);
+                    state.pending_tcp.remove(index);
                     self.process_packet(addr, Protocol::Tcp, Some(port), size, runner)?;
                 }
                 None if now >= pending.deadline => {
-                    state.pending_tcp.swap_remove(index);
+                    state.pending_tcp.remove(index);
                 }
                 None => index += 1,
             }
@@ -804,6 +834,29 @@ mod tests {
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].args[..2], ["add", "ssh_ban"]);
         assert!(server.tracker.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn admits_knock_while_idle_connections_fill_the_limit_because_idle_clients_must_not_block_access()
+    -> Result<()> {
+        let mut server = test_server(2)?;
+        server.config.max_partial_states = 2;
+        let runner = RecordingRunner::default();
+        let (listeners, addrs) = loopback_tcp_listeners(&[7001])?;
+        let mut state = PollState::new(server.config.max_payload_size);
+
+        let idle_clients = (0..3)
+            .map(|_| TcpStream::connect(addrs[0]))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        poll_for(&mut server, &listeners, &mut state, &runner)?;
+        let mut client = TcpStream::connect(addrs[0])?;
+        client.write_all(b"a")?;
+        poll_for(&mut server, &listeners, &mut state, &runner)?;
+
+        assert_eq!(server.tracker.len(), 1);
+        assert!(state.pending_tcp.len() <= 2);
+        drop(idle_clients);
         Ok(())
     }
 

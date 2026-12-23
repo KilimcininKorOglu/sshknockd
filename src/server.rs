@@ -7,7 +7,6 @@ use anyhow::{Context, Result};
 use socket2::{Domain, Protocol as SocketProtocol, Socket, Type};
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read};
-use std::mem::MaybeUninit;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
 use std::thread;
@@ -23,6 +22,30 @@ struct PendingTcp {
     stream: TcpStream,
     addr: SocketAddr,
     deadline: Instant,
+}
+
+#[derive(Debug, Default)]
+struct Listeners {
+    udp: Vec<(u16, UdpSocket)>,
+    tcp: Vec<(u16, TcpListener)>,
+    icmp: Option<UdpSocket>,
+}
+
+#[derive(Debug)]
+struct PollState {
+    pending_tcp: Vec<PendingTcp>,
+    buffer: Vec<u8>,
+}
+
+impl PollState {
+    /// Sizes the shared receive buffer for the ICMP header, the maximum payload,
+    /// and one extra byte, so an oversized payload is still classified as such.
+    fn new(max_payload_size: usize) -> Self {
+        Self {
+            pending_tcp: Vec::new(),
+            buffer: vec![0_u8; max_payload_size.saturating_add(ICMP_HEADER_LEN + 1)],
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -94,126 +117,159 @@ impl Server {
             return Err(error);
         }
         self.logger.log("firewall_preflight", "completed")?;
-        let mut udp_sockets = Vec::new();
-        let mut tcp_listeners = Vec::new();
-        let mut icmp_socket = None;
-        for step in &self.config.knock.sequence {
-            match step.protocol {
-                Protocol::Udp => {
-                    let port = step.port.context("validated udp step has port")?;
-                    if udp_sockets.iter().any(|(existing, _)| *existing == port) {
-                        continue;
-                    }
-                    let socket = UdpSocket::bind((self.config.listen.as_str(), port))
-                        .with_context(|| format!("failed to bind UDP knock port {port}"))?;
-                    socket
-                        .set_nonblocking(true)
-                        .context("failed to configure UDP socket")?;
-                    self.logger.log("bind_udp", "status=bound")?;
-                    udp_sockets.push((port, socket));
-                }
-                Protocol::Tcp => {
-                    let port = step.port.context("validated tcp step has port")?;
-                    if tcp_listeners.iter().any(|(existing, _)| *existing == port) {
-                        continue;
-                    }
-                    let listener = TcpListener::bind((self.config.listen.as_str(), port))
-                        .with_context(|| format!("failed to bind TCP knock port {port}"))?;
-                    listener
-                        .set_nonblocking(true)
-                        .context("failed to configure TCP listener")?;
-                    self.logger.log("bind_tcp", "status=bound")?;
-                    tcp_listeners.push((port, listener));
-                }
-                Protocol::Icmp => {
-                    if icmp_socket.is_none() {
-                        icmp_socket = Some(Self::bind_icmp_socket(&self.config.address_family)?);
-                        self.logger.log("bind_icmp", "enabled")?;
-                    }
-                }
-            }
-        }
-        let mut buffer = vec![0_u8; self.config.max_payload_size.saturating_add(1)];
-        // Room for the ICMP header, the maximum payload, and one extra byte so
-        // an oversized payload is still received and classified as oversized.
-        let mut icmp_buffer = vec![
-            MaybeUninit::<u8>::uninit();
-            self.config
-                .max_payload_size
-                .saturating_add(ICMP_HEADER_LEN + 1)
-        ];
-        let tcp_read_timeout = Duration::from_secs(self.config.partial_state_timeout);
-        let max_pending_tcp = self.config.max_partial_states;
-        let mut pending_tcp: Vec<PendingTcp> = Vec::new();
+        let listeners = self.bind_listeners()?;
+        let mut state = PollState::new(self.config.max_payload_size);
         loop {
-            for (port, socket) in &udp_sockets {
-                match socket.recv_from(&mut buffer) {
-                    Ok((size, addr)) => {
-                        self.process_packet(addr, Protocol::Udp, Some(*port), size, &runner)?;
-                    }
-                    Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            let now = Instant::now();
-            for (port, listener) in &tcp_listeners {
-                loop {
-                    if pending_tcp.len() >= max_pending_tcp {
-                        break;
-                    }
-                    match listener.accept() {
-                        Ok((stream, addr)) => {
-                            stream
-                                .set_nonblocking(true)
-                                .context("failed to configure accepted TCP stream")?;
-                            pending_tcp.push(PendingTcp {
-                                port: *port,
-                                stream,
-                                addr,
-                                deadline: now + tcp_read_timeout,
-                            });
-                        }
-                        Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-            }
-            let mut index = 0;
-            while index < pending_tcp.len() {
-                let pending = &mut pending_tcp[index];
-                match read_tcp_knock(&mut pending.stream, &mut buffer)? {
-                    Some(size) => {
-                        let (port, addr) = (pending.port, pending.addr);
-                        pending_tcp.swap_remove(index);
-                        self.process_packet(addr, Protocol::Tcp, Some(port), size, &runner)?;
-                    }
-                    None if now >= pending.deadline => {
-                        pending_tcp.swap_remove(index);
-                    }
-                    None => index += 1,
-                }
-            }
-            if let Some(socket) = &icmp_socket {
-                match socket.recv_from(&mut icmp_buffer) {
-                    Ok((size, addr)) => {
-                        let addr = addr
-                            .as_socket()
-                            .context("failed to read ICMP source address")?;
-                        // A Linux SOCK_DGRAM/IPPROTO_ICMP socket delivers the
-                        // datagram starting at the 8-byte ICMP header, without
-                        // the IP header, so only the ICMP header is subtracted.
-                        let payload_size = size.saturating_sub(ICMP_HEADER_LEN);
-                        self.process_packet(addr, Protocol::Icmp, None, payload_size, &runner)?;
-                    }
-                    Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
+            self.poll_once(&listeners, &mut state, &runner)?;
             thread::sleep(Duration::from_millis(10));
         }
     }
 
-    fn bind_icmp_socket(address_family: &AddressFamily) -> Result<Socket> {
+    fn bind_listeners(&self) -> Result<Listeners> {
+        let mut listeners = Listeners::default();
+        for step in &self.config.knock.sequence {
+            match step.protocol {
+                Protocol::Udp => {
+                    listeners.udp.push(self.bind_udp_socket(step.port)?);
+                    self.logger.log("bind_udp", "status=bound")?;
+                }
+                Protocol::Tcp => {
+                    listeners.tcp.push(self.bind_tcp_listener(step.port)?);
+                    self.logger.log("bind_tcp", "status=bound")?;
+                }
+                Protocol::Icmp if listeners.icmp.is_none() => {
+                    listeners.icmp = Some(Self::bind_icmp_socket(&self.config.address_family)?);
+                    self.logger.log("bind_icmp", "enabled")?;
+                }
+                Protocol::Icmp => {}
+            }
+        }
+        Ok(listeners)
+    }
+
+    fn bind_udp_socket(&self, port: Option<u16>) -> Result<(u16, UdpSocket)> {
+        let port = port.context("validated udp step has port")?;
+        let socket = UdpSocket::bind((self.config.listen.as_str(), port))
+            .with_context(|| format!("failed to bind UDP knock port {port}"))?;
+        socket
+            .set_nonblocking(true)
+            .context("failed to configure UDP socket")?;
+        Ok((port, socket))
+    }
+
+    fn bind_tcp_listener(&self, port: Option<u16>) -> Result<(u16, TcpListener)> {
+        let port = port.context("validated tcp step has port")?;
+        let listener = TcpListener::bind((self.config.listen.as_str(), port))
+            .with_context(|| format!("failed to bind TCP knock port {port}"))?;
+        listener
+            .set_nonblocking(true)
+            .context("failed to configure TCP listener")?;
+        Ok((port, listener))
+    }
+
+    /// Polls every listener once without blocking.
+    fn poll_once<R: CommandRunner>(
+        &mut self,
+        listeners: &Listeners,
+        state: &mut PollState,
+        runner: &R,
+    ) -> Result<()> {
+        self.poll_udp(&listeners.udp, &mut state.buffer, runner)?;
+        let now = Instant::now();
+        self.accept_tcp(&listeners.tcp, &mut state.pending_tcp, now)?;
+        self.read_pending_tcp(state, now, runner)?;
+        if let Some(socket) = &listeners.icmp {
+            self.poll_icmp(socket, &mut state.buffer, runner)?;
+        }
+        Ok(())
+    }
+
+    fn poll_udp<R: CommandRunner>(
+        &mut self,
+        sockets: &[(u16, UdpSocket)],
+        buffer: &mut [u8],
+        runner: &R,
+    ) -> Result<()> {
+        for (port, socket) in sockets {
+            match socket.recv_from(buffer) {
+                Ok((size, addr)) => {
+                    self.process_packet(addr, Protocol::Udp, Some(*port), size, runner)?;
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    fn accept_tcp(
+        &mut self,
+        listeners: &[(u16, TcpListener)],
+        pending_tcp: &mut Vec<PendingTcp>,
+        now: Instant,
+    ) -> Result<()> {
+        let deadline = now + Duration::from_secs(self.config.partial_state_timeout);
+        for (port, listener) in listeners {
+            while pending_tcp.len() < self.config.max_partial_states {
+                match accept_nonblocking(listener) {
+                    Ok((stream, addr)) => pending_tcp.push(PendingTcp {
+                        port: *port,
+                        stream,
+                        addr,
+                        deadline,
+                    }),
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read_pending_tcp<R: CommandRunner>(
+        &mut self,
+        state: &mut PollState,
+        now: Instant,
+        runner: &R,
+    ) -> Result<()> {
+        let mut index = 0;
+        while index < state.pending_tcp.len() {
+            let pending = &mut state.pending_tcp[index];
+            match read_tcp_knock(&mut pending.stream, &mut state.buffer)? {
+                Some(size) => {
+                    let (port, addr) = (pending.port, pending.addr);
+                    state.pending_tcp.swap_remove(index);
+                    self.process_packet(addr, Protocol::Tcp, Some(port), size, runner)?;
+                }
+                None if now >= pending.deadline => {
+                    state.pending_tcp.swap_remove(index);
+                }
+                None => index += 1,
+            }
+        }
+        Ok(())
+    }
+
+    fn poll_icmp<R: CommandRunner>(
+        &mut self,
+        socket: &UdpSocket,
+        buffer: &mut [u8],
+        runner: &R,
+    ) -> Result<()> {
+        match socket.recv_from(buffer) {
+            Ok((size, addr)) => {
+                // A Linux SOCK_DGRAM/IPPROTO_ICMP socket delivers the
+                // datagram starting at the 8-byte ICMP header, without
+                // the IP header, so only the ICMP header is subtracted.
+                let payload_size = size.saturating_sub(ICMP_HEADER_LEN);
+                self.process_packet(addr, Protocol::Icmp, None, payload_size, runner)
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn bind_icmp_socket(address_family: &AddressFamily) -> Result<UdpSocket> {
         let (domain, protocol) = match address_family {
             AddressFamily::Ipv4 => (Domain::IPV4, SocketProtocol::ICMPV4),
             AddressFamily::Ipv6 => (Domain::IPV6, SocketProtocol::ICMPV6),
@@ -223,7 +279,7 @@ impl Server {
         socket
             .set_nonblocking(true)
             .context("failed to configure ICMP raw socket")?;
-        Ok(socket)
+        Ok(socket.into())
     }
 
     fn expire_banned_sources(&mut self, now: Instant) {
@@ -312,50 +368,64 @@ impl Server {
         if matches!(outcome, KnockOutcome::Rejected | KnockOutcome::Oversized)
             && !self.source_limiter.allow(source_ip, now)
         {
-            // Record the in-memory ban first so the daemon still short-circuits
-            // this source even if the kernel ban set cannot accept the entry.
-            self.remember_banned_source(source_ip, now);
-            match self.firewall.ban_ip(runner, source_ip) {
-                Ok(()) => {
-                    self.logger.log(
-                        "rate_limit_ban",
-                        &format!(
-                            "source_ip={source_ip} ban_timeout_seconds={}",
-                            self.config.ban_timeout
-                        ),
-                    )?;
-                }
-                // Banning is a defense-in-depth optimization: the source is
-                // already rate-limited and tracked in memory. A full or failing
-                // ban set must not crash the daemon (fail-open on the ban path).
-                Err(error) => {
-                    self.logger.log(
-                        "firewall_ban_failed",
-                        &format!("source_ip={source_ip} error={error}"),
-                    )?;
-                }
-            }
-            return Ok(());
+            return self.ban_source(source_ip, now, runner);
         }
         self.log_packet_telemetry(source_ip, &outcome, now)?;
         if outcome == KnockOutcome::Accepted {
-            if let Err(error) = self.firewall.add_ip(runner, source_ip) {
-                self.logger.log(
-                    "firewall_allow_failed",
-                    &format!("source_ip={source_ip} error={error}"),
-                )?;
-                return Err(error);
-            }
-            self.logger.log(
-                "ssh_allow",
-                &format!(
-                    "source_ip={source_ip} allow_timeout_seconds={}",
-                    self.config.ip_timeout
-                ),
-            )?;
+            self.allow_source(source_ip, runner)?;
         }
         Ok(())
     }
+
+    fn ban_source<R: CommandRunner>(
+        &mut self,
+        source_ip: IpAddr,
+        now: Instant,
+        runner: &R,
+    ) -> Result<()> {
+        // Record the in-memory ban first so the daemon still short-circuits
+        // this source even if the kernel ban set cannot accept the entry.
+        self.remember_banned_source(source_ip, now);
+        match self.firewall.ban_ip(runner, source_ip) {
+            Ok(()) => self.logger.log(
+                "rate_limit_ban",
+                &format!(
+                    "source_ip={source_ip} ban_timeout_seconds={}",
+                    self.config.ban_timeout
+                ),
+            ),
+            // Banning is a defense-in-depth optimization: the source is
+            // already rate-limited and tracked in memory. A full or failing
+            // ban set must not crash the daemon (fail-open on the ban path).
+            Err(error) => self.logger.log(
+                "firewall_ban_failed",
+                &format!("source_ip={source_ip} error={error}"),
+            ),
+        }
+    }
+
+    fn allow_source<R: CommandRunner>(&self, source_ip: IpAddr, runner: &R) -> Result<()> {
+        if let Err(error) = self.firewall.add_ip(runner, source_ip) {
+            self.logger.log(
+                "firewall_allow_failed",
+                &format!("source_ip={source_ip} error={error}"),
+            )?;
+            return Err(error);
+        }
+        self.logger.log(
+            "ssh_allow",
+            &format!(
+                "source_ip={source_ip} allow_timeout_seconds={}",
+                self.config.ip_timeout
+            ),
+        )
+    }
+}
+
+fn accept_nonblocking(listener: &TcpListener) -> std::io::Result<(TcpStream, SocketAddr)> {
+    let (stream, addr) = listener.accept()?;
+    stream.set_nonblocking(true)?;
+    Ok((stream, addr))
 }
 
 /// Performs one non-blocking read of a TCP knock payload.

@@ -235,7 +235,12 @@ impl Server {
         let mut index = 0;
         while index < state.pending_tcp.len() {
             let pending = &mut state.pending_tcp[index];
-            match read_tcp_knock(&mut pending.stream, &mut state.buffer)? {
+            // A client can make its own read fail, for example with a reset. That
+            // is a knock without a payload, so it is rejected and rate-limited
+            // like any other invalid knock instead of ending the daemon.
+            let received =
+                read_tcp_knock(&mut pending.stream, &mut state.buffer).unwrap_or(Some(0));
+            match received {
                 Some(size) => {
                     let (port, addr) = (pending.port, pending.addr);
                     state.pending_tcp.swap_remove(index);
@@ -456,6 +461,7 @@ mod tests {
     use crate::firewall::{CommandSpec, CommandStatus};
     use std::cell::RefCell;
     use std::fs;
+    use std::io::Write;
 
     fn test_server(ban_timeout: u64) -> Result<Server> {
         let (server, _log_file) = test_server_with_log_level("info", ban_timeout)?;
@@ -718,6 +724,86 @@ mod tests {
         server.expire_banned_sources(now + Duration::from_secs(2));
 
         assert!(!server.banned_sources.contains_key(&source_ip));
+        Ok(())
+    }
+
+    /// Binds loopback listeners on free ports and labels them with the
+    /// configured knock ports, so a test needs no fixed port.
+    fn loopback_tcp_listeners(ports: &[u16]) -> Result<(Listeners, Vec<SocketAddr>)> {
+        let mut listeners = Listeners::default();
+        let mut addrs = Vec::new();
+        for port in ports {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            listener.set_nonblocking(true)?;
+            addrs.push(listener.local_addr()?);
+            listeners.tcp.push((*port, listener));
+        }
+        Ok((listeners, addrs))
+    }
+
+    fn poll_for(
+        server: &mut Server,
+        listeners: &Listeners,
+        state: &mut PollState,
+        runner: &RecordingRunner,
+    ) -> Result<()> {
+        for _ in 0..20 {
+            server.poll_once(listeners, state, runner)?;
+            thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
+    /// Connects, waits until the daemon holds the connection, then resets it.
+    fn connect_and_reset(
+        addr: SocketAddr,
+        server: &mut Server,
+        listeners: &Listeners,
+        state: &mut PollState,
+        runner: &RecordingRunner,
+    ) -> Result<()> {
+        let client = Socket::from(TcpStream::connect(addr)?);
+        poll_for(server, listeners, state, runner)?;
+        client.set_linger(Some(Duration::ZERO))?;
+        drop(client);
+        poll_for(server, listeners, state, runner)
+    }
+
+    #[test]
+    fn keeps_polling_after_tcp_reset_because_one_client_must_not_stop_the_daemon() -> Result<()> {
+        let mut server = test_server(2)?;
+        let runner = RecordingRunner::default();
+        let (listeners, addrs) = loopback_tcp_listeners(&[7001])?;
+        let mut state = PollState::new(server.config.max_payload_size);
+
+        connect_and_reset(addrs[0], &mut server, &listeners, &mut state, &runner)?;
+
+        assert!(state.pending_tcp.is_empty());
+        assert!(server.tracker.is_empty());
+        assert!(runner.commands.borrow().is_empty());
+
+        let mut client = TcpStream::connect(addrs[0])?;
+        client.write_all(b"a")?;
+        poll_for(&mut server, &listeners, &mut state, &runner)?;
+        assert_eq!(server.tracker.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn bans_source_that_keeps_resetting_because_resets_are_failed_knocks() -> Result<()> {
+        let mut server = test_server(2)?;
+        let runner = RecordingRunner::default();
+        let (listeners, addrs) = loopback_tcp_listeners(&[7001])?;
+        let mut state = PollState::new(server.config.max_payload_size);
+
+        for _ in 0..2 {
+            connect_and_reset(addrs[0], &mut server, &listeners, &mut state, &runner)?;
+        }
+
+        let commands = runner.commands.borrow();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].args[..2], ["add", "ssh_ban"]);
+        assert!(server.tracker.is_empty());
         Ok(())
     }
 

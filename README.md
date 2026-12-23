@@ -45,14 +45,14 @@ Download the package that matches your CPU architecture from the [releases page]
 ```sh
 sudo apt-get update
 sudo apt-get install -y ipset iptables curl
-sudo dpkg -i ./sshknockd_<version>_amd64.deb
+sudo dpkg -i ./sshknockd_<version>-1_amd64.deb
 ```
 
 ### CentOS, Fedora, RHEL, Rocky Linux, and AlmaLinux
 
 ```sh
 sudo dnf install -y ipset iptables curl
-sudo rpm -Uvh ./sshknockd-<version>.x86_64.rpm
+sudo rpm -Uvh ./sshknockd-<version>-1.x86_64.rpm
 ```
 
 Use your platform package manager if `dnf` is not available. Installing the package does not change any firewall rules. It installs the binary, the default `/etc/sshknockd.toml`, the `systemd` unit, and the man page.

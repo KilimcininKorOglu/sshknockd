@@ -45,14 +45,14 @@ Knock dizisi bir kimlik doğrulama değildir. Yakalanan bir dizi, uygun bir ağ 
 ```sh
 sudo apt-get update
 sudo apt-get install -y ipset iptables curl
-sudo dpkg -i ./sshknockd_<sürüm>_amd64.deb
+sudo dpkg -i ./sshknockd_<sürüm>-1_amd64.deb
 ```
 
 ### CentOS, Fedora, RHEL, Rocky Linux ve AlmaLinux
 
 ```sh
 sudo dnf install -y ipset iptables curl
-sudo rpm -Uvh ./sshknockd-<sürüm>.x86_64.rpm
+sudo rpm -Uvh ./sshknockd-<sürüm>-1.x86_64.rpm
 ```
 
 `dnf` yoksa dağıtımınızın paket yöneticisini kullanın. Paket kurulumu hiçbir güvenlik duvarı kuralını değiştirmez. Yalnızca çalıştırılabilir dosyayı, varsayılan `/etc/sshknockd.toml` dosyasını, `systemd` birimini ve man sayfasını kurar.
